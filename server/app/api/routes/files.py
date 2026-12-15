@@ -1,4 +1,3 @@
-import hmac
 import time
 from urllib.parse import quote
 from collections import deque
@@ -9,12 +8,9 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_session
 from app.services.file_service import FileService, FileValidationError, FileSizeError, FileTypeError
-from app.core.security import verify_password
 from app.schemas.file import (
     FileUploadResponse,
     FileMetadataResponse,
-    FileDownloadVerifyRequest,
-    FileDownloadVerifyResponse,
     FileDeleteRequest,
     ErrorResponse,
     ErrorDetail,
@@ -46,32 +42,18 @@ def limit_uploads(request: Request):
     times.append(now)
 
 
-def download_ticket(record, deadline: int) -> str:
-    message = f"{record.token}:{deadline}".encode()
-    signature = hmac.digest(record.password_hash.encode(), message, "sha256").hex()
-    return f"{deadline}.{signature}"
-
-
-def valid_ticket(record, ticket: str) -> bool:
-    try:
-        deadline = int(ticket.split(".", 1)[0])
-    except ValueError:
-        return False
-    return deadline >= time.time() and hmac.compare_digest(
-        ticket.encode(), download_ticket(record, deadline).encode()
-    )
-
-
 @router.post("", response_model=FileUploadResponse, status_code=201)
 async def upload_file(
     request: Request,
     file: UploadFile = File(...),
     expiry: int = Form(...),
-    password: Optional[str] = Form(None),
     download_limit: Optional[int] = Form(None),
     session: AsyncSession = Depends(get_session),
     file_service: FileService = Depends(get_file_service),
 ):
+    # Never silently create an open share for a client expecting restricted access.
+    if "password" in await request.form():
+        raise HTTPException(400, "Password-protected uploads are no longer supported.")
     limit_uploads(request)
     if not 0 < expiry <= 2147483647:
         raise HTTPException(
@@ -92,7 +74,6 @@ async def upload_file(
             filename=file.filename or "unnamed",
             content_type=file.content_type or "application/octet-stream",
             expiry_seconds=expiry,
-            password=password,
             download_limit=download_limit,
         )
     except FileSizeError as e:
@@ -111,15 +92,9 @@ async def upload_file(
             detail=ErrorResponse(error=ErrorDetail(code="INVALID_FILE", message=str(e))).model_dump(),
         )
 
-    base_url = settings.FRONTEND_URL.rstrip("/")
-    download_url = (
-        f"{base_url}/f/{file_record.token}" if file_record.password_hash
-        else str(request.url_for("download_file", token=file_record.token))
-    )
-
     return FileUploadResponse(
         token=file_record.token,
-        download_url=download_url,
+        download_url=str(request.url_for("download_file", token=file_record.token)),
         delete_token=file_record.delete_token,
         expires_at=file_record.expires_at,
         filename=file_record.filename,
@@ -131,7 +106,8 @@ async def upload_file(
 async def available_file(session, file_service, token):
     file_record = await file_service.get_file_by_token(session, token)
     
-    if not file_record:
+    # Existing protected shares must stay private until normal expiry cleanup.
+    if not file_record or file_record.password_hash is not None:
         raise HTTPException(
             status_code=404,
             detail=ErrorResponse(error=ErrorDetail(code="FILE_NOT_FOUND", message="File not found")).model_dump(),
@@ -167,50 +143,20 @@ async def get_file_metadata(
         expires_at=file_record.expires_at,
         download_count=file_record.download_count,
         download_limit=file_record.download_limit,
-        password_required=file_record.password_hash is not None,
     )
-
-
-@router.post("/{token}/verify", response_model=FileDownloadVerifyResponse)
-async def verify_password_for_download(
-    token: str,
-    request: FileDownloadVerifyRequest,
-    http_request: Request,
-    session: AsyncSession = Depends(get_session),
-    file_service: FileService = Depends(get_file_service),
-):
-    file_record = await available_file(session, file_service, token)
-
-    if file_record.password_hash is None:
-        raise HTTPException(
-            status_code=400,
-            detail=ErrorResponse(error=ErrorDetail(code="NO_PASSWORD_REQUIRED", message="This file does not require a password")).model_dump(),
-        )
-
-    if not verify_password(request.password, file_record.password_hash):
-        raise HTTPException(
-            status_code=401,
-            detail=ErrorResponse(error=ErrorDetail(code="INVALID_PASSWORD", message="Incorrect password")).model_dump(),
-        )
-
-    ticket = download_ticket(file_record, int(time.time()) + 60)
-    download_url = http_request.url_for("download_file", token=token).include_query_params(ticket=ticket)
-
-    return FileDownloadVerifyResponse(authorized=True, download_url=str(download_url))
 
 
 @router.get("/{token}/download")
 async def download_file(
     token: str,
     request: Request,
-    ticket: str = "",
     session: AsyncSession = Depends(get_session),
     file_service: FileService = Depends(get_file_service),
 ):
     try:
-        return await stream_download(token, ticket, session, file_service)
+        return await stream_download(token, session, file_service)
     except HTTPException as exc:
-        if "text/html" not in request.headers.get("accept", "") or exc.status_code not in (401, 404, 410):
+        if "text/html" not in request.headers.get("accept", "") or exc.status_code not in (404, 410):
             raise
         frontend = settings.FRONTEND_URL.rstrip("/")
         return RedirectResponse(
@@ -219,14 +165,8 @@ async def download_file(
         )
 
 
-async def stream_download(token, ticket, session, file_service):
+async def stream_download(token, session, file_service):
     file_record = await available_file(session, file_service, token)
-
-    if file_record.password_hash and not valid_ticket(file_record, ticket):
-        raise HTTPException(
-            status_code=401,
-            detail=ErrorResponse(error=ErrorDetail(code="PASSWORD_REQUIRED", message="Password required")).model_dump(),
-        )
 
     file_stream = await file_service.storage.download(file_record.storage_key)
     if not file_stream:

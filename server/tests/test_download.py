@@ -46,21 +46,17 @@ async def test_download_expired_file(client: AsyncClient):
     assert data["error"]["code"] == "FILE_EXPIRED"
 
 @pytest.mark.asyncio
-async def test_protected_share(client: AsyncClient):
+async def test_unicode_filename_and_limit(client: AsyncClient):
     upload = await client.post(
         "/api/v1/files", files={"file": ("café.txt", b"hello", "text/plain")},
-        data={"expiry": "600", "password": "secret", "download_limit": "1"},
+        data={"expiry": "600", "download_limit": "1"},
     )
     data = upload.json()
     token = data["token"]
-    assert data["download_url"].endswith(f"/f/{token}")
     path = f"/api/v1/files/{token}"
-    assert (await client.get(path)).json()["password_required"]
-    assert (await client.get(path + "/download?verified=true")).status_code == 401
-    assert (await client.post(path + "/verify", json={"password": "wrong"})).status_code == 401
-    verified = await client.post(path + "/verify", json={"password": "secret"})
-    url = verified.json()["download_url"]
-    assert (await client.get(url + "x")).status_code == 401
+    url = data["download_url"]
+    assert url.endswith(path + "/download")
+    assert "password_required" not in (await client.get(path)).json()
     response = await client.get(url)
     assert response.content == b"hello"
     assert "caf%C3%A9.txt" in response.headers["content-disposition"]
@@ -117,14 +113,40 @@ async def test_existing_share_links(client: AsyncClient):
     from app.main import dist
     if not (dist / "index.html").is_file():
         pytest.skip("Build the frontend to test deployed browser routes")
-    for password in ("", "secret"):
-        upload = await client.post(
-            "/api/v1/files", files={"file": ("legacy.txt", b"legacy")},
-            data={"expiry": "600", "password": password},
-        )
-        response = await client.get("/f/" + upload.json()["token"])
-        if password:
-            assert "text/html" in response.headers["content-type"]
-        else:
-            assert response.content == b"legacy"
-            assert "attachment" in response.headers["content-disposition"]
+    upload = await client.post(
+        "/api/v1/files", files={"file": ("legacy.txt", b"legacy")}, data={"expiry": "600"},
+    )
+    response = await client.get("/f/" + upload.json()["token"])
+    assert response.content == b"legacy"
+    assert "attachment" in response.headers["content-disposition"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_client_cannot_create_unprotected_share(client: AsyncClient):
+    response = await client.post(
+        "/api/v1/files", files={"file": ("private.txt", b"private")},
+        data={"expiry": "600", "password": "secret"},
+    )
+    assert response.status_code == 400
+    assert "token" not in response.json()
+    assert (await client.post("/api/v1/files/example/verify")).status_code == 404
+    schema = (await client.get("/openapi.json")).text
+    assert "password" not in schema.lower()
+
+
+@pytest.mark.asyncio
+async def test_previously_protected_upload_stays_private(client: AsyncClient, db_session):
+    from app.services.file_service import FileService
+    upload = await client.post(
+        "/api/v1/files", files={"file": ("private.txt", b"private")}, data={"expiry": "600"},
+    )
+    token = upload.json()["token"]
+    record = await FileService().get_file_by_token(db_session, token)
+    record.password_hash = "legacy-hash"
+    await db_session.commit()
+    path = f"/api/v1/files/{token}"
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get(path + "/download")).status_code == 404
+    assert (await client.get(path + "/download?ticket=old")).status_code == 404
+    assert (await client.get("/f/" + token)).content != b"private"
+    assert record.download_count == 0

@@ -1,21 +1,21 @@
 # FileDrop
 
-Share a file with a link that expires. Open links start the download immediately. Password-protected links ask the recipient to unlock the file first.
-
-| Choose a file and set access | Copy the share link |
-| :---: | :---: |
-| ![FileDrop upload form with expiration, download limit and password fields](docs/screenshots/upload.jpg) | ![Successful upload with a Copy Link button and time remaining](docs/screenshots/share.jpg) |
+Share a file with an expiring link. Anyone who opens it starts downloading immediately, until the link expires or reaches its download limit.
 
 [API guide](server/README.md)
 
 ## Share a file
 
+<p align="center">
+  <img src="docs/screenshots/upload.jpg" width="360" alt="FileDrop upload form with expiration and an optional download limit">
+</p>
+
 1. Drag one file onto the drop zone or click to browse. The default maximum is **100 MB**.
 2. Choose **Expire after**. The default is 30 minutes. Choose **Custom** for a specific number of hours and minutes.
 3. Optionally set a **download limit**. Enter `1` for a single download or leave it blank for unlimited downloads until expiry. The recipient's page hides the limit and count.
-4. Add a password if needed, then click **Drop** and **Copy Link**. Send the password separately.
+4. Click **Drop**, then **Copy Link**. Send the link only to the intended recipients.
 
-Anyone with an open link can download the file. A download counts when the server starts sending it, even if the transfer is interrupted. Link previews and automated scanners can use up a single-use link. Use a password for those shares.
+**Single-use links.** A download counts when the server starts sending it, even if the transfer is interrupted. Link previews and automated scanners can use up a single-use link. If your messaging app previews links automatically, disable previews or allow more than one download.
 
 ## Run locally
 
@@ -75,7 +75,7 @@ python -m alembic upgrade head
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open **[FileDrop](http://localhost:8000)**. Try uploading a small text file, copy its link and open it in a private window. The browser should start downloading immediately. Repeat with a password to check the unlock prompt.
+Open **[FileDrop](http://localhost:8000)**. Try uploading a small text file, copy its link and open it in a private window. The browser should start downloading immediately. To check a single-use link, set the limit to 1 and open the link twice. The second visit should show “File unavailable.”
 
 A localhost link works only on the machine running FileDrop. See [Deploy](#deploy) before sharing with someone on another device.
 
@@ -109,7 +109,7 @@ Tests use in-memory SQLite and temporary upload directories. Build the frontend 
 - **Configure public URLs.** Set `APP_ENV=production`, `FRONTEND_URL` to your HTTPS site origin and `ALLOWED_ORIGINS` to a JSON array of trusted frontend origins. For separate hosting, set `VITE_API_URL` to the public API origin before building and rewrite `/f/*` to the frontend's `index.html`.
 - **Keep uploads on persistent storage.** Set `LOCAL_STORAGE_PATH` to a writable directory outside the web root. All workers need access to the same files. Ephemeral serverless disks can lose uploads between requests. Only local storage is implemented.
 - **Plan for expiry.** Expired links stop working immediately. The background job checks for expired files every 3,600 seconds by default. A download limit restricts access without immediately deleting the file.
-- **Protect share links.** Avoid recording full share URLs and verification tickets in access logs. Passwords are hashed with Argon2. Uploaded files are stored as supplied.
+- **Protect share links.** Avoid recording full share URLs in access logs. FileDrop stores uploaded files as supplied. Encrypt sensitive files before uploading and send the key separately.
 
 See [the configuration example](server/.env.example) for size, cleanup and upload rate settings.
 

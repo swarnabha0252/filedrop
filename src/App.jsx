@@ -86,7 +86,6 @@ function UploadPage() {
   const [customMinutes, setCustomMinutes] = useState(0)
   const [showConfirmPopup, setShowConfirmPopup] = useState(false)
   const [downloadLimit, setDownloadLimit] = useState('')
-  const [password, setPassword] = useState('')
   const [droppedFiles, setDroppedFiles] = useState([])
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState(null)
@@ -169,16 +168,14 @@ function UploadPage() {
     const formData = new FormData()
     formData.append('file', file)
     formData.append('expiry', expirySeconds.toString())
-    if (password) formData.append('password', password)
     if (downloadLimit) formData.append('download_limit', String(limit))
 
     try {
       const data = await api('', { method: 'POST', body: formData })
       if (!data.token) throw new Error('The upload did not return a share link.')
       const token = encodeURIComponent(data.token)
-      const path = password ? `/f/${token}` : `${API_BASE}/api/v1/files/${token}/download`
+      const path = `${API_BASE}/api/v1/files/${token}/download`
       setSuccessData({ ...data, download_url: new URL(path, window.location.origin).href })
-      setPassword('')
       setDownloadLimit('')
       setDroppedFiles([])
     } catch (_err) {
@@ -361,14 +358,6 @@ function UploadPage() {
             className="mt-2 w-full px-4 py-3 border border-gray-300 rounded-lg font-normal" />
         </label>
 
-        <label className="block mt-6 text-sm font-medium text-gray-700">
-          Password (optional)
-          <input type="password" autoComplete="new-password" maxLength={128}
-            value={password} onChange={e => setPassword(e.target.value)}
-            placeholder="Leave blank for an open link"
-            className="mt-2 w-full px-4 py-3 border border-gray-300 rounded-lg font-normal" />
-        </label>
-
         {showCustomPicker && (
           <div className="mt-6 p-6 bg-gray-50 rounded-lg border border-gray-200 animate-slide-down">
             <p className="text-sm font-medium text-gray-700 mb-4">Set custom expiration time</p>
@@ -481,9 +470,6 @@ function DownloadFile({ token }) {
   const [error, setError] = useState(null)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState(null)
-  const [showPasswordModal, setShowPasswordModal] = useState(false)
-  const [password, setPassword] = useState('')
-  const [passwordError, setPasswordError] = useState('')
   const [downloaded, setDownloaded] = useState(false)
 
   useEffect(() => {
@@ -493,10 +479,7 @@ function DownloadFile({ token }) {
         if (!data.filename || !Number.isFinite(Date.parse(data.expires_at))) {
           throw new Error('Could not load file details. Please try again.')
         }
-        if (active) {
-          setMetadata(data)
-          setShowPasswordModal(data.password_required)
-        }
+        if (active) setMetadata(data)
       })
       .catch(err => { if (active) setError(err.message) })
       .finally(() => { if (active) setLoading(false) })
@@ -505,26 +488,11 @@ function DownloadFile({ token }) {
 
   const handleDownload = async () => {
     if (!metadata || downloading) return
-    if (metadata.password_required && !showPasswordModal) {
-      setShowPasswordModal(true)
-      return
-    }
-
     setDownloading(true)
     setDownloadError(null)
-    setPasswordError('')
     try {
       const path = `/${encodeURIComponent(token)}`
-      let query = ''
-      if (metadata.password_required) {
-        const verified = await api(`${path}/verify`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password }),
-        })
-        query = new URL(verified.download_url).search
-      }
-      const blob = await api(`${path}/download${query}`, {}, true)
+      const blob = await api(`${path}/download`, {}, true)
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -533,13 +501,10 @@ function DownloadFile({ token }) {
       a.click()
       a.remove()
       setTimeout(() => URL.revokeObjectURL(url), 30000)
-      setShowPasswordModal(false)
-      setPassword('')
       setDownloaded(true)
       setMetadata(current => current && ({ ...current, download_count: current.download_count + 1 }))
     } catch (err) {
-      if (showPasswordModal) setPasswordError(err.message)
-      else setDownloadError(err.message)
+      setDownloadError(err.message)
     } finally {
       setDownloading(false)
     }
@@ -623,58 +588,7 @@ function DownloadFile({ token }) {
           </button>
         )}
 
-        {metadata.password_required && !downloaded && (
-          <p className="mt-4 text-center text-sm text-gray-500">
-            This file is password protected
-          </p>
-        )}
-
       </div>
-
-      {showPasswordModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6 animate-scale-in">
-            <div className="flex items-center justify-center w-12 h-12 mx-auto mb-4 bg-blue-100 rounded-full">
-              <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-            </div>
-            <h3 className="text-lg font-semibold text-gray-900 text-center mb-2">Password Required</h3>
-            <p className="text-gray-600 text-center mb-6">Enter the password to download this file</p>
-
-            {passwordError && (
-              <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm text-center">
-                {passwordError}
-              </div>
-            )}
-
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter password"
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white mb-4"
-              autoFocus
-            />
-
-            <div className="flex gap-3">
-              <button
-                onClick={() => { setShowPasswordModal(false); setPassword(''); setPasswordError(''); }}
-                className="flex-1 py-2 px-4 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleDownload}
-                disabled={downloading}
-                className="flex-1 py-2 px-4 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {downloading ? 'Downloading...' : 'Download'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

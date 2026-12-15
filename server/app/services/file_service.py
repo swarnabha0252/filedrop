@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models.file import File, FileStatus
 from app.services.storage_service import StorageService, get_storage_service
 from app.services.token_service import generate_public_token, generate_private_delete_token
-from app.core.security import hash_password, hash_delete_token
+from app.core.security import hash_delete_token
 from app.core.config import settings
 from app.utils.file_validation import SizeExceeded, validate_file_size, validate_mime_type
 
@@ -75,7 +75,6 @@ class FileService:
         filename: str,
         content_type: str,
         expiry_seconds: int,
-        password: Optional[str] = None,
         download_limit: Optional[int] = None,
     ) -> File:
         mime_type, size = self._validate_file(file, filename, content_type)
@@ -85,7 +84,6 @@ class FileService:
             delete_token = generate_private_delete_token()
             storage_key = token
 
-            password_hash = hash_password(password) if password else None
             delete_token_hash = hash_delete_token(delete_token)
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=expiry_seconds)
 
@@ -97,7 +95,6 @@ class FileService:
                 storage_key=storage_key,
                 expires_at=expires_at,
                 download_limit=download_limit,
-                password_hash=password_hash,
                 delete_token_hash=delete_token_hash,
             )
 

@@ -12,7 +12,6 @@ class FileStatus(str, Enum):
 
 class FileUploadRequest(BaseModel):
     expiry: int = Field(..., gt=0, description="Expiration time in seconds")
-    password: Optional[str] = Field(None, max_length=128)
     download_limit: Optional[int] = Field(None, ge=1)
 
 
@@ -33,16 +32,6 @@ class FileMetadataResponse(BaseModel):
     expires_at: datetime
     download_count: int
     download_limit: Optional[int] = None
-    password_required: bool
-
-
-class FileDownloadVerifyRequest(BaseModel):
-    password: str
-
-
-class FileDownloadVerifyResponse(BaseModel):
-    authorized: bool
-    download_url: Optional[HttpUrl] = None
 
 
 class FileDeleteRequest(BaseModel):

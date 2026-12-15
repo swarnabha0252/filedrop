@@ -10,20 +10,25 @@ This example shares a text file for an hour and allows two downloads. On Windows
 curl -F "file=@./notes.txt" -F "expiry=3600" -F "download_limit=2" http://localhost:8000/api/v1/files
 ```
 
-The request uses multipart form data. Both `password` and `download_limit` are optional. The response includes a public `download_url` and a private `delete_token`. Share only the URL. Keep the deletion credential if you need to revoke access before expiry.
+The request uses multipart form data. Provide `file` and a positive `expiry` in seconds. Omit `download_limit` for unlimited downloads until expiry. The response includes a public `download_url` and a private `delete_token`. Share only the URL. Keep the deletion credential if you need to revoke access before expiry.
 
 ## Endpoints
 
 | Method | Path | Behavior |
 | --- | --- | --- |
 | POST | `/api/v1/files` | Accepts a file and expiry in seconds. Returns 201 on success. |
-| GET | `/api/v1/files/{token}` | Returns metadata, including whether a password is required and the download count and limit. |
-| POST | `/api/v1/files/{token}/verify` | Accepts `{"password":"..."}` and returns a signed download URL valid for 60 seconds. |
-| GET | `/api/v1/files/{token}/download` | Streams an attachment. For protected files, use the signed URL returned by verification. |
+| GET | `/api/v1/files/{token}` | Returns the filename, size, MIME type, expiry, download count and limit. |
+| GET | `/api/v1/files/{token}/download` | Starts the download immediately and counts it against any limit. |
 | DELETE | `/api/v1/files/{token}` | Accepts `{"delete_token":"..."}` to revoke access and remove the file. |
 | GET | `/health` | Reports that the API is running. |
 
 API clients should request JSON for metadata and errors. Opening an unavailable download in a browser redirects to the user-facing page. Expired or exhausted links return 410 to API clients.
+
+## Upgrading older clients
+
+File passwords have been removed. Uploads that still send a `password` field return HTTP 400 to prevent accidental public sharing. Only omit the field if anyone with the link should be able to download the file.
+
+Previously protected links remain inaccessible, including through old verification URLs. Their files follow the existing expiration and cleanup schedule. No database migration is needed.
 
 ## Operations
 

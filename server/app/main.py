@@ -80,9 +80,9 @@ if (dist / "index.html").is_file():
     async def share(token: str, session=Depends(get_session), service=Depends(get_file_service)):
         # Existing share links should also download without a landing page.
         try:
-            return await stream_download(token, "", session, service)
+            return await stream_download(token, session, service)
         except HTTPException as exc:
-            if exc.status_code not in (401, 404, 410):
+            if exc.status_code not in (404, 410):
                 raise
             return await frontend()
 
