@@ -40,7 +40,7 @@ async def test_invalid_mime_rejected(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_cors_headers(client: AsyncClient):
-    response = await client.options("/api/v1/files", headers={"Origin": "http://localhost:5173"})
+    response = await client.options("/api/v1/files", headers={"Access-Control-Request-Method": "POST", "Origin": "http://localhost:5173"})
     assert response.status_code == 200
     assert "access-control-allow-origin" in response.headers
 
@@ -60,7 +60,9 @@ async def test_rate_limiting(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_token_unpredictability(client: AsyncClient):
+async def test_token_unpredictability(client: AsyncClient, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "RATE_LIMIT_REQUESTS", 100)
     tokens = set()
     file_content = b"Token test"
     

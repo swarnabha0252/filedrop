@@ -5,7 +5,7 @@ from app.db.base import Base
 
 engine = create_async_engine(
     settings.database_url_pooled,
-    echo=settings.APP_ENV == "development",
+    pool_pre_ping=True,
     future=True,
 )
 

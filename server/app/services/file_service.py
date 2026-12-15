@@ -1,8 +1,8 @@
 import os
-import uuid
+import re
 from datetime import datetime, timedelta, timezone
 from typing import BinaryIO, Optional
-from sqlalchemy import select, func
+from sqlalchemy import select, update, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 from app.models.file import File, FileStatus
@@ -10,7 +10,7 @@ from app.services.storage_service import StorageService, get_storage_service
 from app.services.token_service import generate_public_token, generate_private_delete_token
 from app.core.security import hash_password, hash_delete_token
 from app.core.config import settings
-from app.utils.file_validation import validate_file_size, validate_mime_type
+from app.utils.file_validation import SizeExceeded, validate_file_size, validate_mime_type
 
 
 class FileValidationError(Exception):
@@ -50,25 +50,23 @@ class FileService:
         self.storage = storage or get_storage_service()
 
     def _validate_file(self, file: BinaryIO, filename: str, content_type: str) -> tuple[str, int]:
-        size = validate_file_size(file)
+        try:
+            size = validate_file_size(file)
+        except SizeExceeded as exc:
+            raise FileSizeError(str(exc)) from exc
+        except ValueError as exc:
+            raise FileValidationError(str(exc)) from exc
 
-        detected_type = validate_mime_type(file, self.ALLOWED_MIME_TYPES)
-
-        safe_filename = self._sanitize_filename(filename)
-        return detected_type, size
+        if filename.lower().endswith(".php") or content_type == "application/x-php":
+            raise FileTypeError("PHP files are not supported")
+        try:
+            return validate_mime_type(file, self.ALLOWED_MIME_TYPES), size
+        except ValueError as exc:
+            raise FileTypeError(str(exc)) from exc
 
     def _sanitize_filename(self, filename: str) -> str:
-        filename = os.path.basename(filename)
-        filename = filename.replace("\\", "").replace("/", "")
-        filename = filename.replace("..", "")
-        if len(filename) > 255:
-            name, ext = os.path.splitext(filename)
-            filename = name[:255 - len(ext)] + ext
-        return filename or "unnamed"
-
-    def _generate_storage_key(self, token: str, filename: str) -> str:
-        ext = os.path.splitext(filename)[1]
-        return f"{token}{ext}"
+        name = os.path.basename(filename.replace(chr(92), "/")).replace("..", "")
+        return re.sub(r'[<>:"|?*\x00-\x1f]', "_", name)[:255] or "unnamed"
 
     async def upload_file(
         self,
@@ -85,7 +83,7 @@ class FileService:
         for _ in range(5):
             token = generate_public_token()
             delete_token = generate_private_delete_token()
-            storage_key = self._generate_storage_key(token, filename)
+            storage_key = token
 
             password_hash = hash_password(password) if password else None
             delete_token_hash = hash_delete_token(delete_token)
@@ -104,18 +102,15 @@ class FileService:
             )
 
             try:
-                await self.storage.upload(storage_key, file)
                 session.add(file_record)
+                await session.flush()
+                file.seek(0)
+                await self.storage.upload(storage_key, file)
                 await session.commit()
-                await session.refresh(file_record)
                 file_record.delete_token = delete_token
                 return file_record
             except IntegrityError:
                 await session.rollback()
-                try:
-                    await self.storage.delete(storage_key)
-                except Exception:
-                    pass
                 continue
             except Exception:
                 await session.rollback()
@@ -129,11 +124,26 @@ class FileService:
 
     async def get_file_by_token(self, session: AsyncSession, token: str) -> Optional[File]:
         result = await session.execute(select(File).where(File.token == token))
-        return result.scalar_one_or_none()
+        record = result.scalar_one_or_none()
+        if record and record.expires_at.tzinfo is None:
+            # SQLite stores UTC timestamps without an offset.
+            record.expires_at = record.expires_at.replace(tzinfo=timezone.utc)
+        return record
 
-    async def increment_download_count(self, session: AsyncSession, file: File) -> None:
-        file.download_count += 1
+    async def increment_download_count(self, session: AsyncSession, file: File) -> bool:
+        result = await session.execute(
+            update(File)
+            .where(
+                File.id == file.id,
+                File.status == FileStatus.ACTIVE,
+                File.expires_at > datetime.now(timezone.utc),
+                or_(File.download_limit.is_(None), File.download_count < File.download_limit),
+            )
+            .values(download_count=File.download_count + 1)
+            .execution_options(synchronize_session=False)
+        )
         await session.commit()
+        return result.rowcount == 1
 
     async def mark_expired(self, session: AsyncSession, file: File) -> None:
         file.status = FileStatus.EXPIRED

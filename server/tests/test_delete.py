@@ -15,7 +15,7 @@ async def test_delete_with_valid_credential(client: AsyncClient):
     token = upload_data["token"]
     delete_token = upload_data["delete_token"]
 
-    response = await client.delete(f"/api/v1/files/{token}", json={"delete_token": delete_token})
+    response = await client.request("DELETE", f"/api/v1/files/{token}", json={"delete_token": delete_token})
     assert response.status_code == 200
 
     response = await client.get(f"/api/v1/files/{token}/download")
@@ -32,7 +32,7 @@ async def test_delete_with_invalid_credential(client: AsyncClient):
     assert upload_response.status_code == 201
     token = upload_response.json()["token"]
 
-    response = await client.delete(f"/api/v1/files/{token}", json={"delete_token": "invalid_token"})
+    response = await client.request("DELETE", f"/api/v1/files/{token}", json={"delete_token": "invalid_token"})
     assert response.status_code == 404
 
 
@@ -46,5 +46,5 @@ async def test_public_token_cannot_delete(client: AsyncClient):
     assert upload_response.status_code == 201
     token = upload_response.json()["token"]
 
-    response = await client.delete(f"/api/v1/files/{token}", json={"delete_token": token})
+    response = await client.request("DELETE", f"/api/v1/files/{token}", json={"delete_token": token})
     assert response.status_code == 404

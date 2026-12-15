@@ -1,182 +1,125 @@
 # FileDrop
 
-A lightweight, minimalistic file sharing web application with drag-and-drop functionality and configurable expiration times.
+Share a file with a link that expires. Open links start the download immediately. Password-protected links ask the recipient to unlock the file first.
 
-## Features
+| Choose a file and set access | Copy the share link |
+| :---: | :---: |
+| ![FileDrop upload form with expiration, download limit and password fields](docs/screenshots/upload.jpg) | ![Successful upload with a Copy Link button and time remaining](docs/screenshots/share.jpg) |
 
-- **Drag & Drop** - Upload files by dragging them onto the drop zone or clicking to browse
-- **Expiration Settings** - Set file expiration: 30 mins, 1 hr, 2 hrs, 6 hrs, 12 hrs, 24 hrs, or custom time
-- **Custom Time Picker** - Phone-style scrollable hours/minutes dropdown for precise expiration
-- **Confirmation Dialog** - Confirm custom expiration before applying
-- **File Preview** - See selected files with names and sizes
-- **Minimalistic UI** - Clean, light theme with subtle animations
-- **Secure Backend** - FastAPI with PostgreSQL, Argon2 password hashing, cryptographically secure tokens
-- **File Security** - Magic byte validation, path traversal prevention, rate limiting
+[Run locally](#run-locally) · [Develop](#develop) · [Deploy](#deploy) · [Troubleshoot](#troubleshoot) · [API guide](server/README.md)
 
-## Tech Stack
+## Share a file
 
-### Frontend
-- **React 19** with Vite
-- **Tailwind CSS v4** for styling
-- **PostCSS** for CSS processing
+1. Drag one file onto the drop zone or click to browse. The default maximum is **100 MB**.
+2. Choose **Expire after**. The default is 30 minutes. Choose **Custom** for a specific number of hours and minutes.
+3. Optionally set a **download limit**. Enter `1` for a single download or leave it blank for unlimited downloads until expiry. The recipient's page hides the limit and count.
+4. Add a password if needed, then click **Drop** and **Copy Link**. Send the password separately.
 
-### Backend
-- **FastAPI** with Python 3.11+
-- **PostgreSQL** with SQLAlchemy 2.0 (async)
-- **Alembic** for migrations
-- **Argon2** for password hashing
-- **Uvicorn** ASGI server
+Anyone with an open link can download the file. A download counts when the server starts sending it, even if the transfer is interrupted. Link previews and automated scanners can use up a single-use link. Use a password for those shares.
 
-## Getting Started
+## Run locally
 
-### Prerequisites
-- Node.js 18+
-- Python 3.11+
-- PostgreSQL 14+
+FileDrop uses React, Vite and Tailwind CSS for the interface, FastAPI for uploads and downloads, and PostgreSQL for metadata. The files themselves live on disk.
 
-### Frontend Setup
+Install **Node.js 22.12+**, **Python 3.12**, and **PostgreSQL** with its command-line tools. Start PostgreSQL before continuing.
 
-```bash
-# Install dependencies
-npm install
+### 1. Build the frontend
 
-# Development server (opens at http://localhost:5173)
-npm run dev
-
-# Production build (output in dist/)
+```sh
+git clone https://github.com/swarnabha0252/filedrop.git
+cd filedrop
+npm ci
 npm run build
-
-# Preview production build
-npm run preview
 ```
 
-### Backend Setup
+### 2. Prepare the backend
 
-```bash
+Run these commands from the repository root. Skip `createdb` if the database already exists. Keep your existing `.env` if you already configured FileDrop.
+
+**Windows PowerShell**
+
+```powershell
 cd server
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Configure environment
-cp .env.example .env
-# Edit .env with your database URL and settings
-
-# Run migrations
-alembic upgrade head
-
-# Start server (http://localhost:8000)
-uvicorn app.main:app --reload
+createdb -h localhost -U postgres filedrop
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-## Project Structure
+**macOS or Linux**
 
-```
-filedrop/
-├── src/                    # Frontend source
-│   ├── App.jsx            # Main component with all features
-│   ├── main.jsx           # React entry point
-│   └── index.css          # Tailwind imports + custom animations
-├── server/                # Backend source
-│   ├── app/
-│   │   ├── main.py        # FastAPI app entry point
-│   │   ├── api/           # API routes
-│   │   ├── core/          # Config & security
-│   │   ├── db/            # Database session & models
-│   │   ├── models/        # SQLAlchemy models
-│   │   ├── schemas/       # Pydantic schemas
-│   │   ├── services/      # Business logic
-│   │   └── utils/         # Utilities
-│   ├── tests/             # Test suite
-│   ├── migrations/        # Alembic migrations
-│   ├── requirements.txt
-│   ├── alembic.ini
-│   └── .env.example
-├── index.html             # HTML entry point
-├── tailwind.config.js
-├── postcss.config.js
-├── vite.config.js
-└── package.json
+```sh
+cd server
+createdb -h localhost -U postgres filedrop
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
 ```
 
-## Usage
+Edit `server/.env` to match your PostgreSQL account. Replace the password placeholder and URL-encode any special characters in the credentials. Keep this file private.
 
-1. Open the app in browser (`http://localhost:5173`)
-2. Drag files onto the drop zone or click to select
-3. Choose expiration time from dropdown (or select "Custom" for precise time)
-4. Click **Drop** to initiate sharing (button enables after file selection)
-
-## API Endpoints
-
-```
-POST   /api/v1/files              # Upload file
-GET    /api/v1/files/{token}      # Get file metadata
-GET    /api/v1/files/{token}/download  # Download file
-POST   /api/v1/files/{token}/verify    # Verify password
-DELETE /api/v1/files/{token}      # Delete file (requires delete_token)
-GET    /health                    # Health check
+```dotenv
+DATABASE_URL=postgresql+asyncpg://postgres:YOUR_PASSWORD@localhost:5432/filedrop
+FRONTEND_URL=http://localhost:8000
+ALLOWED_ORIGINS=["http://localhost:8000"]
 ```
 
-## Environment Variables
+### 3. Start FileDrop
 
-### Frontend
-No environment variables required.
+From `server/` with the virtual environment active, run migrations on the new database and start the app.
 
-### Backend (server/.env)
+```sh
+python -m alembic upgrade head
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `APP_ENV` | development | Application environment |
-| `DATABASE_URL` | postgresql+asyncpg://postgres:postgres@localhost:5432/filedrop | PostgreSQL connection string |
-| `MAX_FILE_SIZE_MB` | 100 | Maximum file size in MB |
-| `FRONTEND_URL` | http://localhost:5173 | Frontend URL for CORS |
-| `STORAGE_BACKEND` | local | Storage backend (local/s3) |
-| `LOCAL_STORAGE_PATH` | ./storage | Local storage directory |
-| `ALLOWED_ORIGINS` | http://localhost:5173 | CORS allowed origins |
-| `TOKEN_LENGTH` | 24 | Length of public share tokens |
-| `CLEANUP_INTERVAL_SECONDS` | 3600 | Cleanup job interval |
-| `RATE_LIMIT_REQUESTS` | 30 | Requests per window |
-| `RATE_LIMIT_WINDOW_SECONDS` | 60 | Rate limit window |
+Open **[FileDrop](http://localhost:8000)**. Try uploading a small text file, copy its link and open it in a private window. The browser should start downloading immediately. Repeat with a password to check the unlock prompt.
 
-## Testing
+A localhost link works only on the machine running FileDrop. See [Deploy](#deploy) before sharing with someone on another device.
 
-```bash
-# Frontend linting
+## Develop
+
+For live reload, set `FRONTEND_URL=http://localhost:5173` and `ALLOWED_ORIGINS=["http://localhost:5173"]` in `server/.env`. Run the following in separate terminals.
+
+| Directory | Command |
+| --- | --- |
+| `server/` with the virtual environment active | `python -m uvicorn app.main:app --reload --port 8000` |
+| Repository root | `npm run dev` |
+
+Open [the Vite frontend](http://localhost:5173). Vite forwards `/api/` requests to FastAPI on port 8000.
+
+### Run checks
+
+```sh
+# From the repository root, with the Python environment active
 npm run lint
-
-# Backend tests
+npm run build
 cd server
-pytest tests/ -v
+python -m pip install -r requirements-test.txt
+python -m pytest -q
 ```
 
-## Custom Animations
+Tests use in-memory SQLite and temporary upload directories. Build the frontend first so the suite also checks the production browser routes.
 
-Defined in `src/index.css`:
-- `animate-slide-down` - For custom time picker panel
-- `animate-fade-in` - For confirmation modal backdrop
-- `animate-scale-in` - For confirmation modal content
+## Deploy
 
-## Security Notes
+- **Serve the app and API together.** Build the frontend before starting FastAPI. Include the root `dist/` directory alongside `server/`. Route traffic through an HTTPS reverse proxy and preserve the public host and protocol.
+- **Configure public URLs.** Set `APP_ENV=production`, `FRONTEND_URL` to your HTTPS site origin and `ALLOWED_ORIGINS` to a JSON array of trusted frontend origins. For separate hosting, set `VITE_API_URL` to the public API origin before building and rewrite `/f/*` to the frontend's `index.html`.
+- **Keep uploads on persistent storage.** Set `LOCAL_STORAGE_PATH` to a writable directory outside the web root. All workers need access to the same files. Ephemeral serverless disks can lose uploads between requests. Only local storage is implemented.
+- **Plan for expiry.** Expired links stop working immediately. The background job checks for expired files every 3,600 seconds by default. A download limit restricts access without immediately deleting the file.
+- **Protect share links.** Avoid recording full share URLs and verification tickets in access logs. Passwords are hashed with Argon2. Uploaded files are stored as supplied.
 
-- Tokens use cryptographically secure random generation (24 chars = ~142 bits entropy)
-- Passwords hashed with Argon2id
-- Delete tokens hashed with Argon2id
-- File type validation via magic bytes
-- Path traversal prevention
-- Rate limiting on sensitive endpoints
-- CORS configured for specific origins
-- No sensitive data in logs
+See [the configuration example](server/.env.example) for size, cleanup and upload rate settings.
 
-## Production Deployment
+## Troubleshoot
 
-1. Set `APP_ENV=production`
-2. Use strong `DATABASE_URL`
-3. Configure `ALLOWED_ORIGINS` to your frontend domain
-4. Set up S3-compatible storage backend
-5. Run cleanup job via cron/scheduler
-6. Use reverse proxy (nginx) with TLS
-7. Build frontend: `npm run build` and serve `dist/` via nginx
+| Symptom | What to check |
+| --- | --- |
+| The homepage returns JSON or a 404 | Run `npm run build` at the repository root and restart FastAPI. Open `/` for the interface. The health and metadata endpoints return JSON by design. |
+| A recipient cannot open the link | Check for `localhost` in the link, the public origin settings, and the frontend rewrite for `/f/*`. |
+| Upload returns 413 | Check `MAX_FILE_SIZE_MB` and allow room for multipart overhead in the reverse proxy's request limit. |
+| Upload returns 415 | FileDrop checks file contents. Try a supported text document, PDF, image, Office document or archive. |
+| The file is unavailable | The link may have expired, been deleted or reached its download limit. If fresh links fail, check that the storage directory persists across requests. |
+| The server cannot connect to PostgreSQL | Confirm that PostgreSQL is running, the database exists, and the URL in `server/.env` matches your credentials. |

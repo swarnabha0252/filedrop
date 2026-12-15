@@ -1,7 +1,35 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { Routes, Route, Navigate, useParams } from 'react-router-dom'
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+
+async function api(path, options, download = false) {
+  let response
+  try {
+    response = await fetch(`${API_BASE}/api/v1/files${path}`, options)
+  } catch {
+    throw new Error('Could not reach FileDrop. Check your connection and try again.')
+  }
+  if (!response.ok) {
+    if (response.status === 410) throw new Error('This file is no longer available.')
+    const body = await response.json().catch(() => null)
+    const detail = body?.detail
+    const message = body?.error?.message || detail?.error?.message || detail?.[0]?.msg ||
+      (typeof detail === 'string' && detail)
+    throw new Error(message || (response.status === 413 ? 'This file is too large.' : 'FileDrop is unavailable. Please try again.'))
+  }
+  if (download) {
+    if (!response.headers.get('content-disposition')?.startsWith('attachment')) {
+      throw new Error('The file could not be downloaded. Please try again.')
+    }
+    return response.blob()
+  }
+  const data = await response.json().catch(() => null)
+  if (!data || typeof data !== 'object' || data.error) {
+    throw new Error('FileDrop returned an unexpected response. Please try again.')
+  }
+  return data
+}
 
 const EXPIRE_OPTIONS = [
   { label: '30 mins', value: 30 * 60 * 1000 },
@@ -12,6 +40,19 @@ const EXPIRE_OPTIONS = [
   { label: '24 hrs', value: 24 * 60 * 60 * 1000 },
   { label: 'Custom', value: 'custom' },
 ]
+
+function FileName({ name }) {
+  const chars = Array.from(name)
+  if (chars.length <= 28) return name
+
+  const shortName = chars.slice(0, 13).join('') + '.....' + chars.slice(-10).join('')
+  return (
+    <span title={name}>
+      <span aria-hidden="true">{shortName}</span>
+      <span className="sr-only">{name}</span>
+    </span>
+  )
+}
 
 function formatFileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`
@@ -45,6 +86,7 @@ function UploadPage() {
   const [customMinutes, setCustomMinutes] = useState(0)
   const [showConfirmPopup, setShowConfirmPopup] = useState(false)
   const [downloadLimit, setDownloadLimit] = useState('')
+  const [password, setPassword] = useState('')
   const [droppedFiles, setDroppedFiles] = useState([])
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState(null)
@@ -67,13 +109,21 @@ function UploadPage() {
     e.stopPropagation()
     setIsDragActive(false)
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      if (e.dataTransfer.files.length > 1) {
+        setDroppedFiles([])
+        setUploadError('Please share one file at a time.')
+        return
+      }
+      setUploadError(null)
       setDroppedFiles(Array.from(e.dataTransfer.files))
     }
   }, [])
 
   const handleFileSelect = (e) => {
     if (e.target.files && e.target.files.length > 0) {
+      setUploadError(null)
       setDroppedFiles(Array.from(e.target.files))
+      e.target.value = ''
     }
   }
 
@@ -83,7 +133,7 @@ function UploadPage() {
       setCustomHours(0)
       setCustomMinutes(30)
     } else {
-      setSelectedExpire(value)
+      setSelectedExpire(Number(value))
       setShowCustomPicker(false)
     }
   }
@@ -91,18 +141,23 @@ function UploadPage() {
   const handleCustomConfirm = () => {
     const totalMs = (customHours * 60 + customMinutes) * 60 * 1000
     if (totalMs > 0) {
-      setSelectedExpire(totalMs)
       setShowConfirmPopup(true)
     }
   }
 
   const handleConfirmPopupConfirm = () => {
+    setSelectedExpire((customHours * 60 + customMinutes) * 60000)
     setShowConfirmPopup(false)
     setShowCustomPicker(false)
   }
 
   const handleUpload = async () => {
     if (droppedFiles.length === 0) return
+    const limit = Number(downloadLimit)
+    if (downloadLimit && (!/^\d+$/.test(downloadLimit) || limit < 1 || limit > 2147483647)) {
+      setUploadError('Enter a whole number between 1 and 2147483647 for the download limit.')
+      return
+    }
 
     setUploading(true)
     setUploadError(null)
@@ -110,26 +165,21 @@ function UploadPage() {
 
     const file = droppedFiles[0]
     const expirySeconds = Math.floor(selectedExpire / 1000)
-    const limit = downloadLimit ? parseInt(downloadLimit, 10) : null
 
     const formData = new FormData()
     formData.append('file', file)
     formData.append('expiry', expirySeconds.toString())
-    if (limit) formData.append('download_limit', limit.toString())
+    if (password) formData.append('password', password)
+    if (downloadLimit) formData.append('download_limit', String(limit))
 
     try {
-      const res = await fetch(`${API_BASE}/api/v1/files`, {
-        method: 'POST',
-        body: formData,
-      })
-
-      if (!res.ok) {
-        const err = await res.json()
-        throw new Error(err.detail?.message || err.detail || 'Upload failed')
-      }
-
-      const data = await res.json()
-      setSuccessData(data)
+      const data = await api('', { method: 'POST', body: formData })
+      if (!data.token) throw new Error('The upload did not return a share link.')
+      const token = encodeURIComponent(data.token)
+      const path = password ? `/f/${token}` : `${API_BASE}/api/v1/files/${token}/download`
+      setSuccessData({ ...data, download_url: new URL(path, window.location.origin).href })
+      setPassword('')
+      setDownloadLimit('')
       setDroppedFiles([])
     } catch (_err) {
       setUploadError(_err.message)
@@ -181,7 +231,7 @@ function UploadPage() {
           </div>
 
           <div className="mb-6 p-4 bg-gray-50 rounded-lg border border-gray-200 text-center">
-            <p className="font-medium text-gray-900 truncate">{successData.filename}</p>
+            <p className="font-medium text-gray-900 [overflow-wrap:anywhere]"><FileName name={successData.filename} /></p>
             <p className="text-sm text-gray-500 mt-1">{formatFileSize(successData.size)}</p>
           </div>
 
@@ -189,9 +239,9 @@ function UploadPage() {
             <p className="text-sm font-medium text-blue-800 text-center mb-4">Your file is ready to share</p>
 
             <div className="bg-white border border-blue-200 rounded-lg p-4 mb-4">
-              <div className="font-mono text-sm text-blue-900 break-all text-center select-all" id="share-link">
+              <a href={shareUrl} className="block font-mono text-sm text-blue-900 break-all text-center select-all hover:underline" id="share-link">
                 {shareUrl}
-              </div>
+              </a>
             </div>
 
             <button
@@ -231,7 +281,7 @@ function UploadPage() {
         </div>
 
         <div
-          className={`relative border-2 border-dashed rounded-lg p-12 text-center transition-colors cursor-pointer ${
+          className={`relative border-2 border-dashed rounded-lg px-4 py-12 sm:px-12 text-center transition-colors cursor-pointer ${
             isDragActive
               ? 'border-blue-500 bg-blue-50'
               : 'border-gray-300 hover:border-gray-400'
@@ -262,15 +312,15 @@ function UploadPage() {
               d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
             />
           </svg>
-          <p className="mt-4 text-gray-600 text-lg">Drag and drop files here</p>
+          <p className="mt-4 text-gray-600 text-lg">Drag and drop a file here</p>
           <p className="mt-1 text-gray-400 text-sm">or click to browse</p>
           {droppedFiles.length > 0 && (
             <div className="mt-4 p-3 bg-green-50 border border-green-200 rounded-lg text-left">
               <p className="text-green-800 font-medium text-sm">{droppedFiles.length} file(s) selected</p>
               <ul className="mt-2 max-h-40 overflow-y-auto">
                 {droppedFiles.map((file, i) => (
-                  <li key={i} className="text-sm text-green-700 flex justify-between">
-                    <span className="truncate pr-2">{file.name}</span>
+                  <li key={i} className="text-sm text-green-700 flex flex-col items-center gap-1">
+                    <span className="max-w-full [overflow-wrap:anywhere]"><FileName name={file.name} /></span>
                     <span className="text-green-600">{formatFileSize(file.size)}</span>
                   </li>
                 ))}
@@ -283,10 +333,13 @@ function UploadPage() {
           <label className="block text-sm font-medium text-gray-700 mb-2">Expire after:</label>
           <div className="relative">
             <select
-              value={selectedExpire}
+              value={showCustomPicker ? 'custom' : selectedExpire}
               onChange={(e) => handleExpireChange(e.target.value)}
               className="w-full px-4 py-3 border border-gray-300 rounded-lg text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent appearance-none bg-white cursor-pointer"
             >
+              {!EXPIRE_OPTIONS.some(option => option.value === selectedExpire) && (
+                <option value={selectedExpire}>{selectedExpire / 60000} mins (custom)</option>
+              )}
               {EXPIRE_OPTIONS.map((option) => (
                 <option key={option.label} value={option.value}>
                   {option.label}
@@ -301,19 +354,20 @@ function UploadPage() {
           </div>
         </div>
 
-        <div className="mt-6">
-          <label className="block text-sm font-medium text-gray-700 mb-2">Download limit (optional):</label>
-          <input
-            type="number"
-            min="1"
-            placeholder="Unlimited"
-            value={downloadLimit}
-            onChange={(e) => setDownloadLimit(e.target.value)}
-            className="w-full px-4 py-3 border border-gray-300 rounded-lg text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white"
-            aria-describedby="download-limit-help"
-          />
-          <p id="download-limit-help" className="mt-1 text-xs text-gray-500">Leave empty for unlimited downloads</p>
-        </div>
+        <label className="block mt-6 text-sm font-medium text-gray-700">
+          Download limit (optional)
+          <input type="text" inputMode="numeric" placeholder="Unlimited"
+            value={downloadLimit} onChange={e => setDownloadLimit(e.target.value)}
+            className="mt-2 w-full px-4 py-3 border border-gray-300 rounded-lg font-normal" />
+        </label>
+
+        <label className="block mt-6 text-sm font-medium text-gray-700">
+          Password (optional)
+          <input type="password" autoComplete="new-password" maxLength={128}
+            value={password} onChange={e => setPassword(e.target.value)}
+            placeholder="Leave blank for an open link"
+            className="mt-2 w-full px-4 py-3 border border-gray-300 rounded-lg font-normal" />
+        </label>
 
         {showCustomPicker && (
           <div className="mt-6 p-6 bg-gray-50 rounded-lg border border-gray-200 animate-slide-down">
@@ -356,6 +410,7 @@ function UploadPage() {
               <button
                 type="button"
                 onClick={handleCustomConfirm}
+                disabled={!customHours && !customMinutes}
                 className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors"
               >
                 Confirm
@@ -374,7 +429,7 @@ function UploadPage() {
           type="button"
           onClick={handleUpload}
           className="mt-8 w-full py-3 px-6 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          disabled={droppedFiles.length === 0 || uploading}
+          disabled={droppedFiles.length === 0 || uploading || showCustomPicker}
         >
           {uploading ? 'Uploading...' : 'Drop'}
         </button>
@@ -417,6 +472,10 @@ function UploadPage() {
 
 function DownloadPage() {
   const { token } = useParams()
+  return <DownloadFile key={token} token={token} />
+}
+
+function DownloadFile({ token }) {
   const [metadata, setMetadata] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -425,131 +484,62 @@ function DownloadPage() {
   const [showPasswordModal, setShowPasswordModal] = useState(false)
   const [password, setPassword] = useState('')
   const [passwordError, setPasswordError] = useState('')
-  const [countdown, setCountdown] = useState('')
+  const [downloaded, setDownloaded] = useState(false)
 
   useEffect(() => {
-    const fetchMetadata = async () => {
-      try {
-        const res = await fetch(`${API_BASE}/api/v1/files/${token}`)
-        if (!res.ok) {
-          setError(true)
-          return
+    let active = true
+    api(`/${encodeURIComponent(token)}`, { cache: 'no-store' })
+      .then(data => {
+        if (!data.filename || !Number.isFinite(Date.parse(data.expires_at))) {
+          throw new Error('Could not load file details. Please try again.')
         }
-        const data = await res.json()
-        setMetadata(data)
-      } catch {
-        setError(true)
-      } finally {
-        setLoading(false)
-      }
-    }
-    fetchMetadata()
+        if (active) {
+          setMetadata(data)
+          setShowPasswordModal(data.password_required)
+        }
+      })
+      .catch(err => { if (active) setError(err.message) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
   }, [token])
 
-  useEffect(() => {
-    if (!metadata) return
-
-    const updateCountdown = () => {
-      const now = new Date()
-      const expiry = new Date(metadata.expires_at)
-      const diffMs = expiry - now
-
-      if (diffMs <= 0) {
-        setCountdown('Expired')
-        setError(true)
-        setMetadata(null)
-        return
-      }
-
-      const totalSeconds = Math.floor(diffMs / 1000)
-      const hours = Math.floor(totalSeconds / 3600)
-      const minutes = Math.floor((totalSeconds % 3600) / 60)
-      const seconds = totalSeconds % 60
-
-      if (hours > 0) {
-        setCountdown(`${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`)
-      } else {
-        setCountdown(`${minutes}:${seconds.toString().padStart(2, '0')}`)
-      }
-    }
-
-    updateCountdown()
-    const interval = setInterval(updateCountdown, 1000)
-    return () => clearInterval(interval)
-  }, [metadata])
-
   const handleDownload = async () => {
-    if (!metadata) return
-
-    if (metadata.password_required) {
+    if (!metadata || downloading) return
+    if (metadata.password_required && !showPasswordModal) {
       setShowPasswordModal(true)
       return
     }
 
     setDownloading(true)
     setDownloadError(null)
-
-    try {
-      const res = await fetch(`${API_BASE}/api/v1/files/${token}/download`)
-      if (!res.ok) {
-        const err = await res.json()
-        throw new Error(err.detail?.message || 'Download failed')
-      }
-
-      const blob = await res.blob()
-      const url = window.URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = metadata.filename
-      document.body.appendChild(a)
-      a.click()
-      window.URL.revokeObjectURL(url)
-      document.body.removeChild(a)
-    } catch (_err) {
-      setDownloadError(_err.message)
-    } finally {
-      setDownloading(false)
-    }
-  }
-
-  const handlePasswordDownload = async () => {
     setPasswordError('')
-    setDownloading(true)
-
     try {
-      const verifyRes = await fetch(`${API_BASE}/api/v1/files/${token}/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      })
-
-      if (!verifyRes.ok) {
-        const err = await verifyRes.json()
-        throw new Error(err.detail?.message || 'Invalid password')
+      const path = `/${encodeURIComponent(token)}`
+      let query = ''
+      if (metadata.password_required) {
+        const verified = await api(`${path}/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        })
+        query = new URL(verified.download_url).search
       }
-
-      const { download_url } = await verifyRes.json()
-      const res = await fetch(download_url)
-
-      if (!res.ok) {
-        const err = await res.json()
-        throw new Error(err.detail?.message || 'Download failed')
-      }
-
-      const blob = await res.blob()
-      const url = window.URL.createObjectURL(blob)
+      const blob = await api(`${path}/download${query}`, {}, true)
+      const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
       a.download = metadata.filename
       document.body.appendChild(a)
       a.click()
-      window.URL.revokeObjectURL(url)
-      document.body.removeChild(a)
-
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
       setShowPasswordModal(false)
       setPassword('')
-    } catch (_err) {
-      setPasswordError(_err.message)
+      setDownloaded(true)
+      setMetadata(current => current && ({ ...current, download_count: current.download_count + 1 }))
+    } catch (err) {
+      if (showPasswordModal) setPasswordError(err.message)
+      else setDownloadError(err.message)
     } finally {
       setDownloading(false)
     }
@@ -579,12 +569,12 @@ function DownloadPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
           </div>
-          <h1 className="text-2xl font-semibold text-gray-900 mb-2">Link Expired</h1>
+          <h1 className="text-2xl font-semibold text-gray-900 mb-2">File unavailable</h1>
           <p className="text-gray-600 leading-relaxed">
-            This file is no longer available.
+            {error}
           </p>
           <p className="text-gray-500 text-sm mt-2">
-            The link may have expired or reached its download limit.
+            <button className="text-blue-600 underline" onClick={() => window.location.reload()}>Try again</button>
           </p>
         </div>
       </div>
@@ -609,14 +599,13 @@ function DownloadPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
             </svg>
           </div>
-          <h2 className="text-2xl font-semibold text-gray-900 mb-1">{metadata.filename}</h2>
+          <h2 className="text-2xl font-semibold text-gray-900 mb-1 [overflow-wrap:anywhere]"><FileName name={metadata.filename} /></h2>
           <p className="text-gray-500">{formatFileSize(metadata.size)}</p>
         </div>
 
-        <div className="mb-6 p-4 bg-gray-50 rounded-lg border border-gray-200 text-center">
-          <p className="text-sm text-gray-600">Expires in</p>
-          <p className="text-2xl font-mono font-semibold text-blue-600 mt-1">{countdown || formatTimeRemaining(metadata.expires_at)}</p>
-        </div>
+        {downloaded && (
+          <p role="status" className="mb-6 text-center text-green-700">Download started</p>
+        )}
 
         {downloadError && (
           <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
@@ -624,25 +613,22 @@ function DownloadPage() {
           </div>
         )}
 
-        <button
-          onClick={handleDownload}
-          disabled={downloading}
-          className="w-full py-3 px-6 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {downloading ? 'Downloading...' : 'Download'}
-        </button>
+        {(metadata.download_limit == null || metadata.download_count < metadata.download_limit) && (
+          <button
+            onClick={handleDownload}
+            disabled={downloading}
+            className="w-full py-3 px-6 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {downloading ? 'Downloading...' : 'Download'}
+          </button>
+        )}
 
-        {metadata.password_required && (
+        {metadata.password_required && !downloaded && (
           <p className="mt-4 text-center text-sm text-gray-500">
             This file is password protected
           </p>
         )}
 
-        {metadata.download_limit && (
-          <p className="mt-4 text-center text-sm text-gray-500">
-            Downloads: {metadata.download_count} / {metadata.download_limit}
-          </p>
-        )}
       </div>
 
       {showPasswordModal && (
@@ -679,7 +665,7 @@ function DownloadPage() {
                 Cancel
               </button>
               <button
-                onClick={handlePasswordDownload}
+                onClick={handleDownload}
                 disabled={downloading}
                 className="flex-1 py-2 px-4 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >

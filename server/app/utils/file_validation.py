@@ -1,6 +1,11 @@
+import codecs
 import filetype
 from typing import BinaryIO
 from app.core.config import settings
+
+
+class SizeExceeded(ValueError):
+    pass
 
 
 def validate_file_size(file: BinaryIO) -> int:
@@ -9,7 +14,7 @@ def validate_file_size(file: BinaryIO) -> int:
     file.seek(0)
 
     if size > settings.max_file_size_bytes:
-        raise ValueError(f"File size exceeds maximum allowed size of {settings.MAX_FILE_SIZE_MB} MB")
+        raise SizeExceeded(f"File size exceeds maximum allowed size of {settings.MAX_FILE_SIZE_MB} MB")
     if size == 0:
         raise ValueError("File is empty")
     return size
@@ -19,7 +24,7 @@ def _is_valid_text(file: BinaryIO) -> bool:
     try:
         header = file.read(8192)
         file.seek(0)
-        header.decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(header, final=len(header) < 8192)
         return True
     except UnicodeDecodeError:
         return False
