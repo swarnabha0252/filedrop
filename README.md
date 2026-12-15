@@ -6,7 +6,7 @@ Share a file with a link that expires. Open links start the download immediately
 | :---: | :---: |
 | ![FileDrop upload form with expiration, download limit and password fields](docs/screenshots/upload.jpg) | ![Successful upload with a Copy Link button and time remaining](docs/screenshots/share.jpg) |
 
-[Run locally](#run-locally) · [Develop](#develop) · [Deploy](#deploy) · [Troubleshoot](#troubleshoot) · [API guide](server/README.md)
+[API guide](server/README.md)
 
 ## Share a file
 
